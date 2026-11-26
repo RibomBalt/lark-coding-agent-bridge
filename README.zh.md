@@ -139,6 +139,7 @@ lark-channel-bridge profile export <name> --include-secrets --yes
 |---|---|
 | `/new`, `/reset` | 清空当前会话 |
 | `/cd <path>` | 切换工作目录并重置会话 |
+| `/file <路径、文件名或线索>` | 在当前工作目录或本会话 artifact 目录中查找并发送文件 |
 | `/ws list` | 列出命名工作空间 |
 | `/ws save <name>` | 把当前工作目录保存为命名工作空间 |
 | `/ws use <name>` | 切换到命名工作空间 |
@@ -302,6 +303,38 @@ grep '"event":"enter"' ~/.lark-channel/profiles/<profile>/logs/bridge-$(date +%Y
 ## 云文档评论
 
 云文档评论不再需要单独绑定工作目录或维护文档白名单。支持的文档评论里 @bot 后，bridge 会在同一个评论线程里回复。评论运行复用文档级 session key；没有记录过文档 cwd 时回退到用户 home 目录。
+
+## 发送文件
+
+在当前会话中发送 `/file <路径、文件名或线索>`。bridge 会先在当前工作目录和本会话 artifact 目录中找唯一精确匹配；唯一匹配会直接发送。没有匹配或存在歧义时，agent 会按原始线索继续查找，并在不能唯一确定时向你确认。
+
+agent 也可以使用 `lark_send_file <文件路径>` 发送文件。可发送范围限定为当前会话工作目录及 `bridge_context.artifactDir`；这个 artifact 目录按 profile/chat/topic 隔离，位于工作目录的 `.lark-channel-artifacts/` 下。每次该工作目录有新消息运行时会清理 mtime 超过 7 天的普通文件。目录、越界符号链接和超出 `attachments.maxFileBytes` 的文件会被拒绝；默认上限 25 MiB。profile 级共享附件缓存不在可发送范围内。
+
+文件以当前 profile 的 bot 身份发送。到飞书开放平台的应用权限页面为现有应用申请并发布 `im:message:send_as_bot`，再确认 bot 已在目标群或与私聊用户建立会话。无需新增本地 scope 配置；升级 bridge 时保留原 App ID、App Secret 和 profile 即可。
+
+### 用私有 Git 版本替换 npm 安装
+
+此操作不需要创建新应用或 profile。沿用原机器用户、`LARK_CHANNEL_HOME`、profile 名称和凭据。先备份状态目录并停止现有 service：
+
+```bash
+cp -a "${LARK_CHANNEL_HOME:-$HOME/.lark-channel}" "${LARK_CHANNEL_HOME:-$HOME/.lark-channel}.backup"
+lark-channel-bridge stop --profile <现有profile>
+```
+
+在私有仓库 checkout 固定 commit，构建并打包，然后用打包文件替换全局 npm 版本：
+
+```bash
+git clone <私有仓库地址> lark-channel-bridge-private
+cd lark-channel-bridge-private
+git checkout <固定commit>
+pnpm install --frozen-lockfile
+pnpm build
+npm pack
+npm install -g ./lark-channel-bridge-*.tgz
+lark-channel-bridge start --profile <现有profile>
+```
+
+`start` 会更新现有 profile 对应的后台 service 定义。不要执行 profile 删除/清理，不要更改 App ID / App Secret，也不要切换到新的 `LARK_CHANNEL_HOME`。检查 `lark-channel-bridge status --profile <现有profile>` 确认原 bot 已重新连接。
 
 ## 常见问题
 

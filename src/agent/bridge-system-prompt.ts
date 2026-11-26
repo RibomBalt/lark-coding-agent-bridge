@@ -1,4 +1,26 @@
 import type { AgentBotIdentity } from './types';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+let packagedFileSkill: string | undefined;
+
+function loadPackagedFileSkill(): string {
+  if (packagedFileSkill !== undefined) return packagedFileSkill;
+  for (const relativePath of [
+    '../skills/lark-send-file/SKILL.md',
+    '../../skills/lark-send-file/SKILL.md',
+  ]) {
+    try {
+      const skillPath = fileURLToPath(new URL(relativePath, import.meta.url));
+      packagedFileSkill = readFileSync(skillPath, 'utf8');
+      return packagedFileSkill;
+    } catch {
+      // Try the package-root layout used by the bundled CLI entry.
+    }
+  }
+  packagedFileSkill = '';
+  return packagedFileSkill;
+}
 
 export const BRIDGE_SYSTEM_PROMPT = `# lark-channel-bridge 运行约定
 
@@ -106,6 +128,14 @@ bridge 会给你的子进程注入当前运行 profile 的环境变量:
 
 配置文件可能是多 profile 结构,不要假设根层一定有旧版单 profile 的 \`accounts.app\`;确实需要读取配置时按当前 profile 取值,且不要输出密钥。
 
+## 发送文件
+
+- bridge 提供全局 \`lark-send-file\` skill 和 \`lark_send_file <文件路径>\` 命令。只允许发送当前工作目录中的文件或 \`bridge_context.artifactDir\` 下本会话生成的文件。
+- 收件人、profile 和身份已绑定当前运行；不要传递或尝试更改这些值。
+- 用户发出 \`/file ...\` 时，bridge 已明确授权发送唯一匹配结果。匹配不唯一或没有匹配时，只在上述允许目录内按线索查找；不能唯一确定时先询问，不要猜测发送。
+- 仅生成 artifact 而用户没有明确要求发送时，发送前先询问用户。
+- 必须使用 \`lark_send_file <文件路径>\`；不要直接调用 lark-cli 绕过路径、大小和会话校验。
+
 ## 飞书 OAuth 授权（\`lark-cli auth login\`）
 
 授权流程要让 \`lark-cli\` 进程一直活到用户在浏览器里点完为止。bridge 在你的 run 结束之后会回收 agent 子进程，**你 spawn 的任何后台 bash 也会跟着死**——所以授权必须用"前台阻塞"的方式跑：
@@ -135,9 +165,10 @@ bridge 会给你的子进程注入当前运行 profile 的环境变量:
  * e.g. before the channel handshake completes.
  */
 export function buildBridgeSystemPrompt(identity: AgentBotIdentity | undefined): string {
-  if (!identity?.openId) return BRIDGE_SYSTEM_PROMPT;
+  const withSkill = `${BRIDGE_SYSTEM_PROMPT}\n\n${loadPackagedFileSkill()}`;
+  if (!identity?.openId) return withSkill;
   const nameSuffix = identity.name ? `，名字是「${identity.name}」` : '';
-  return `${BRIDGE_SYSTEM_PROMPT}\n## 你的身份\n\n你的 open_id 是 \`${identity.openId}\`${nameSuffix}。消息内容或 mentions 里出现这个 open_id 都是指你自己。\n`;
+  return `${withSkill}\n## 你的身份\n\n你的 open_id 是 \`${identity.openId}\`${nameSuffix}。消息内容或 mentions 里出现这个 open_id 都是指你自己。\n`;
 }
 
 export function prefixBridgeSystemPrompt(

@@ -76,6 +76,30 @@ describe('IM run flow', () => {
     });
   });
 
+  it('forwards the run-scoped file sender binding to the agent adapter', async () => {
+    const h = await createHarness();
+    h.workspaces.setCwd('chat-1', h.tmp.workspace);
+    const binding = { socketPath: '/tmp/file-send.sock', token: 'short-lived-token' };
+
+    const result = await startRunFlow({
+      scopeId: 'chat-1',
+      scope: { source: 'im', chatId: 'chat-1', actorId: 'ou_user' },
+      prompt: 'attach the generated file',
+      attachments: [],
+      access: { ok: true, reason: 'allowed-user' },
+      capability: claudeCapability(h.profileConfig),
+      profileConfig: h.profileConfig,
+      sessions: h.sessions,
+      workspaces: h.workspaces,
+      executor: h.executor,
+      now: 1000,
+      sendFileBinding: binding,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(h.agent.runOptions[0]?.sendFileBinding).toEqual(binding);
+  });
+
   it('uses the profile default workspace when a scope has no explicit binding', async () => {
     const h = await createHarness({ defaultWorkspace: true });
     const workspaceRealpath = await realpath(h.tmp.workspace);

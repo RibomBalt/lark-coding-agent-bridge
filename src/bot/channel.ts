@@ -5,6 +5,7 @@ import type {
 } from '@larksuite/channel';
 import { createLarkChannel } from '@larksuite/channel';
 import { dirname, join } from 'node:path';
+import { buildLarkChannelEnv } from '../agent/lark-channel-env';
 import { claudeCapability, codexCapability } from '../agent/capability';
 import { modelLabel, normalizeModelSelection, resolveModelArg } from '../agent/models';
 import {
@@ -67,6 +68,10 @@ import { fetchQuotedContext, fetchTopicContext, type QuotedContext } from './quo
 import { lookupMessageThreadId } from './thread-id';
 import { addWorkingReaction, removeReaction } from './reaction';
 import { fetchKnownChats } from './lark-info';
+import { ensureFileScope } from '../files/scope';
+import { createFileSendBinding } from '../files/binding';
+import { resolveWorkingDirectory } from '../policy/workspace';
+import { mergeProcessEnv } from '../platform/spawn';
 import type { AppPaths } from '../config/app-paths';
 import {
   consumeCotEvents,
@@ -178,7 +183,15 @@ export interface StartChannelDeps {
   sessionCatalog?: SessionCatalog;
   workspaces: WorkspaceStore;
   controls: Controls;
-  appPaths?: Pick<AppPaths, 'secretsFile' | 'keystoreSaltFile' | 'mediaDir'>;
+  appPaths?: Pick<
+    AppPaths,
+    | 'secretsFile'
+    | 'keystoreSaltFile'
+    | 'mediaDir'
+    | 'rootDir'
+    | 'larkCliConfigDir'
+    | 'larkCliSourceConfigFile'
+  >;
 }
 
 export async function startChannel(deps: StartChannelDeps): Promise<BridgeChannel> {
@@ -306,6 +319,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         }
         await runAgentBatch({
           channel,
+          appPaths: deps.appPaths,
           executor,
           sessions,
           sessionCatalog,
@@ -789,6 +803,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
 
 interface RunBatchDeps {
   channel: LarkChannel;
+  appPaths?: StartChannelDeps['appPaths'];
   executor: RunExecutor;
   sessions: SessionStore;
   sessionCatalog?: SessionCatalog;
@@ -807,6 +822,7 @@ interface RunBatchDeps {
 async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   const {
     channel,
+    appPaths,
     executor,
     sessions,
     sessionCatalog,
@@ -828,6 +844,17 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
 
   const chatId = firstMsg.chatId;
   const threadId = firstMsg.threadId;
+  const requestedFileCwd =
+    workspaces.cwdFor(scope) ?? controls.profileConfig.workspaces.default ?? '';
+  const fileWorkspace = await resolveWorkingDirectory(requestedFileCwd);
+  let fileScope: Awaited<ReturnType<typeof ensureFileScope>> | undefined;
+  if (fileWorkspace.ok) {
+    try {
+      fileScope = await ensureFileScope(fileWorkspace.cwdRealpath, `${controls.profile}\u0000${scope}`);
+    } catch (err) {
+      log.warn('file-send', 'artifact-directory-unavailable', { scope, error: String(err) });
+    }
+  }
 
   const resourceItems = batch.flatMap((m) =>
     m.resources.map((r) => ({ messageId: m.messageId, resource: r })),
@@ -921,6 +948,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     topicContext,
     channel.botIdentity,
     extraInstructions,
+    fileScope?.artifactDir,
   );
   log.info('prompt', 'built', {
     promptChars: prompt.length,
@@ -959,7 +987,36 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     controls.profileConfig.agentKind === 'codex'
       ? codexCapability(controls.profileConfig)
       : claudeCapability(controls.profileConfig);
-  const flow = await startRunFlow({
+  let fileSendBinding: Awaited<ReturnType<typeof createFileSendBinding>> | undefined;
+  if (fileScope) {
+    try {
+      fileSendBinding = await createFileSendBinding({
+        scope: fileScope,
+        maxFileBytes: controls.profileConfig.attachments.maxFileBytes,
+        target: {
+          chatId,
+          chatType: firstMsg.chatType,
+          messageId: lastMsg.messageId,
+          ...(mode === 'topic' ? { replyInThread: true } : {}),
+        },
+        env: mergeProcessEnv(
+          process.env,
+          buildLarkChannelEnv({
+            profile: controls.profile,
+            rootDir: appPaths?.rootDir ?? dirname(controls.configPath),
+            configPath: controls.configPath,
+            larkCliConfigDir: appPaths?.larkCliConfigDir,
+            larkCliSourceConfigFile: appPaths?.larkCliSourceConfigFile,
+          }),
+        ),
+      });
+    } catch (err) {
+      log.warn('file-send', 'binding-unavailable', { error: String(err) });
+    }
+  }
+  let flow: Awaited<ReturnType<typeof startRunFlow>>;
+  try {
+    flow = await startRunFlow({
     scopeId: scope,
     scope: scopeContext,
     prompt,
@@ -971,6 +1028,14 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     sessionCatalog,
     workspaces,
     executor,
+    ...(fileSendBinding
+      ? {
+          sendFileBinding: {
+            socketPath: fileSendBinding.socketPath,
+            token: fileSendBinding.token,
+          },
+        }
+      : {}),
     now: Date.now(),
     stopGraceMs: getAgentStopGraceMs(controls.cfg),
     observability: {
@@ -979,8 +1044,13 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       source: 'im',
       stage: 'submit',
     },
-  });
+    });
+  } catch (err) {
+    await fileSendBinding?.close();
+    throw err;
+  }
   if (!flow.ok) {
+    await fileSendBinding?.close();
     log.info('run-flow', 'rejected', { scope, code: flow.rejectReason.code });
     log.warn('policy', 'denied', {
       scope,
@@ -1285,6 +1355,9 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   } catch (err) {
     log.fail('stream', err);
   } finally {
+    await fileSendBinding?.close().catch((err) =>
+      log.warn('file-send', 'binding-close-failed', { error: String(err) }),
+    );
     activePolicyFingerprints.delete(scope);
     scheduleWorkingReactionCleanup(channel, lastMsg.messageId, reactionPromise);
   }
@@ -1807,6 +1880,7 @@ function buildPrompt(
   topicContext: QuotedContext[] = [],
   botIdentity?: { openId: string; name?: string },
   extraInstructions?: string[],
+  artifactDir?: string,
 ): string {
   const first = batch[0];
   if (!first) return '';
@@ -1843,6 +1917,7 @@ function buildPrompt(
       ...(botIdentity?.openId ? { botOpenId: botIdentity.openId } : {}),
       ...(mentions.length > 0 ? { mentions } : {}),
       ...(first.threadId ? { threadId: first.threadId } : {}),
+      ...(artifactDir ? { artifactDir } : {}),
       messageIds: batch.map((m) => m.messageId),
       source: 'im',
     },

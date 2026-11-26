@@ -18,6 +18,7 @@ export interface BridgePromptContext {
   /** Accounts @-mentioned in the triggering message(s), deduped across the batch. */
   mentions?: BridgePromptMention[];
   threadId?: string;
+  artifactDir?: string;
   messageIds?: string[];
   source: BridgePromptSource;
 }

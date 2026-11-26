@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute } from 'node:path';
 import type { LarkChannel, NormalizedMessage } from '@larksuite/channel';
 import { claudeCapability, codexCapability } from '../agent/capability';
+import { buildLarkChannelEnv } from '../agent/lark-channel-env';
 import { DEFAULT_MODEL, normalizeModelSelection, supportedModels } from '../agent/models';
 import type { AgentAdapter } from '../agent/types';
 import type { ActiveRuns } from '../bot/active-runs';
@@ -85,6 +86,9 @@ import { isMeetingNo } from '../meeting/api';
 import { answerInMeeting, meetingScopeId } from '../meeting/orchestrator';
 import type { MeetingSession } from '../meeting/session';
 import { hasStructuredLarkCliUserAuth } from '../lark-cli/identity-policy';
+import { sendFile } from '../files/send';
+import { ensureFileScope, findExactFile } from '../files/scope';
+import { mergeProcessEnv } from '../platform/spawn';
 
 export interface Controls {
   profile: string;
@@ -149,7 +153,7 @@ export interface CommandContext {
   fromCardAction?: boolean;
 }
 
-type Handler = (args: string, ctx: CommandContext) => Promise<void>;
+type Handler = (args: string, ctx: CommandContext) => Promise<void | boolean>;
 
 interface ResumeCandidate {
   scopeId: string;
@@ -183,6 +187,7 @@ const handlers: Record<string, Handler> = {
   '/doctor': handleDoctor,
   '/reconnect': handleReconnect,
   '/doc': handleDoc,
+  '/file': handleFile,
   '/invite': handleInvite,
   '/remove': handleRemove,
   '/meeting': handleMeeting,
@@ -218,7 +223,7 @@ export async function tryHandleCommand(ctx: CommandContext): Promise<boolean> {
   if (!trimmed.startsWith('/')) return false;
   const parts = trimmed.split(/\s+/);
   const cmd = parts[0] ?? '';
-  const args = parts.slice(1).join(' ');
+  const args = cmd === '/file' ? trimmed.slice(cmd.length).trim() : parts.slice(1).join(' ');
   const h = handlers[cmd];
   if (!h) return false;
   if (
@@ -233,10 +238,74 @@ export async function tryHandleCommand(ctx: CommandContext): Promise<boolean> {
     return true;
   }
   try {
-    await h(args, ctx);
+    const handled = await h(args, ctx);
+    if (handled === false) return false;
   } catch (err) {
     log.fail('command', err, { cmd });
     reportMetric('command_fail', 1, { step: 'dispatch' });
+  }
+  return true;
+}
+
+async function handleFile(args: string, ctx: CommandContext): Promise<boolean> {
+  if (!args) {
+    await reply(ctx, '用法：`/file <路径、文件名或线索>`');
+    return true;
+  }
+  const requestedCwd =
+    ctx.workspaces.cwdFor(ctx.scope) ?? ctx.controls.profileConfig.workspaces.default ?? '';
+  const workspace = await resolveWorkingDirectory(requestedCwd);
+  if (!workspace.ok) {
+    await reply(ctx, workspace.userVisible);
+    return true;
+  }
+  let fileScope: Awaited<ReturnType<typeof ensureFileScope>>;
+  try {
+    fileScope = await ensureFileScope(
+      workspace.cwdRealpath,
+      `${ctx.controls.profile}\u0000${ctx.scope}`,
+    );
+  } catch (err) {
+    await reply(ctx, `❌ 无法准备文件目录：${err instanceof Error ? err.message : String(err)}`);
+    return true;
+  }
+  const matches = await findExactFile(
+    args,
+    fileScope,
+  );
+  if (matches.length === 0 && (isAbsolute(args) || args.includes('/') || args.includes('\\'))) {
+    await reply(ctx, '指定路径不可访问或不在当前会话允许发送的目录中。');
+    return true;
+  }
+  if (matches.length !== 1) return false;
+  try {
+    const profilePaths = resolveAppPaths({
+      rootDir: process.env.LARK_CHANNEL_HOME ?? dirname(ctx.controls.configPath),
+      profile: ctx.controls.profile,
+    });
+    const result = await sendFile(matches[0]!.absolutePath, {
+      scope: fileScope,
+      maxFileBytes: ctx.controls.profileConfig.attachments.maxFileBytes,
+      target: {
+        chatId: ctx.msg.chatId,
+        chatType: ctx.msg.chatType,
+        messageId: ctx.msg.messageId,
+        ...(ctx.chatMode === 'topic' ? { replyInThread: true } : {}),
+      },
+      env: mergeProcessEnv(
+        process.env,
+        buildLarkChannelEnv({
+          profile: ctx.controls.profile,
+          rootDir: profilePaths.rootDir,
+          configPath: ctx.controls.configPath,
+          larkCliConfigDir: profilePaths.larkCliConfigDir,
+          larkCliSourceConfigFile: profilePaths.larkCliSourceConfigFile,
+        }),
+      ),
+    });
+    await reply(ctx, `✅ 已发送文件：\`${result.fileName}\``);
+  } catch (err) {
+    await reply(ctx, `❌ 文件发送失败：${err instanceof Error ? err.message : String(err)}`);
   }
   return true;
 }

@@ -35,6 +35,7 @@ export interface StartRunFlowInput {
   executor: RunExecutor;
   now: number;
   stopGraceMs?: number;
+  sendFileBinding?: import('../agent/types').AgentRunOptions['sendFileBinding'];
   observability?: {
     profile: string;
     agent: string;
@@ -156,6 +157,7 @@ export async function startRunFlow(input: StartRunFlowInput): Promise<StartRunFl
               .filter((path): path is string => Boolean(path))
           : undefined,
       stopGraceMs: input.stopGraceMs,
+      sendFileBinding: input.sendFileBinding,
       observability: input.observability,
     });
   } catch (err) {

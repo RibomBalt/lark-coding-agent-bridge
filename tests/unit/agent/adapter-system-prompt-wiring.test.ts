@@ -46,6 +46,24 @@ beforeEach(() => {
 });
 
 describe('ClaudeAdapter system prompt wiring', () => {
+  it('passes the short-lived file sender binding to the agent process environment', async () => {
+    const child = fakeChild();
+    spawnMock.spawnProcess.mockReturnValue(child);
+
+    new ClaudeAdapter().run({
+      runId: 'r-file',
+      prompt: 'send it',
+      cwd: '/tmp',
+      sendFileBinding: { socketPath: '/tmp/file-sender.sock', token: 'run-token' },
+    });
+
+    const options = spawnMock.spawnProcess.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
+    expect(options.env).toMatchObject({
+      LARK_SEND_FILE_SOCKET: '/tmp/file-sender.sock',
+      LARK_SEND_FILE_TOKEN: 'run-token',
+    });
+  });
+
   it('appends the identity-aware bridge system prompt via a temp file after setBotIdentity', async () => {
     const child = fakeChild();
     spawnMock.spawnProcess.mockReturnValue(child);
@@ -101,6 +119,32 @@ describe('CodexAdapter system prompt wiring', () => {
     expect(stdin).toBe(
       prefixBridgeSystemPrompt('hi', { openId: 'ou_bot_self', name: 'Bridge' }),
     );
+  });
+
+  it('passes the short-lived file sender binding to the agent process environment', async () => {
+    const child = fakeChild();
+    spawnMock.spawnProcess.mockReturnValue(child);
+
+    codexAdapter().run({
+      runId: 'r-file',
+      prompt: 'send it',
+      cwd: '/tmp',
+      sendFileBinding: { socketPath: '/tmp/file-sender.sock', token: 'run-token' },
+    });
+
+    const options = spawnMock.spawnProcess.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
+    expect(options.env).toMatchObject({
+      LARK_SEND_FILE_SOCKET: '/tmp/file-sender.sock',
+      LARK_SEND_FILE_TOKEN: 'run-token',
+    });
+  });
+
+  it('injects the packaged global file-send skill into bridge instructions', () => {
+    const systemPrompt = buildBridgeSystemPrompt(undefined);
+
+    expect(systemPrompt).toContain('lark_send_file <文件路径>');
+    expect(systemPrompt).toContain('name: lark-send-file');
+    expect(systemPrompt).toContain('artifactDir');
   });
 
   it('falls back to the base system prompt when no identity was set', async () => {

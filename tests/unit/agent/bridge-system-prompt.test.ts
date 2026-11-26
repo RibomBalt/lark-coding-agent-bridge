@@ -40,8 +40,12 @@ describe('bridge system prompt bot collaboration rules', () => {
 });
 
 describe('buildBridgeSystemPrompt', () => {
-  it('returns the base prompt unchanged when no identity is available', () => {
-    expect(buildBridgeSystemPrompt(undefined)).toBe(BRIDGE_SYSTEM_PROMPT);
+  it('adds the packaged file-send skill when no identity is available', () => {
+    const prompt = buildBridgeSystemPrompt(undefined);
+
+    expect(prompt.startsWith(BRIDGE_SYSTEM_PROMPT)).toBe(true);
+    expect(prompt).toContain('name: lark-send-file');
+    expect(prompt).toContain('lark_send_file <文件路径>');
   });
 
   it('appends a concrete identity line with open_id and name', () => {

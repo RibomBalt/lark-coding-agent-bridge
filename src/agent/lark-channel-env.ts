@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import type { AgentRunOptions } from './types';
 
 export interface LarkChannelEnvContext {
   profile?: string;
@@ -27,6 +28,22 @@ export function buildLarkChannelEnv(context?: LarkChannelEnvContext): NodeJS.Pro
   const larkCliConfigDir = nonEmpty(context?.larkCliConfigDir);
   if (larkCliConfigDir) env.LARKSUITE_CLI_CONFIG_DIR = larkCliConfigDir;
 
+  return env;
+}
+
+export function buildAgentProcessEnv(
+  context: LarkChannelEnvContext | undefined,
+  sendFileBinding: AgentRunOptions['sendFileBinding'],
+): NodeJS.ProcessEnv {
+  const env = buildLarkChannelEnv(context);
+  const bridgeBinDir = process.argv[1] ? dirname(resolve(process.argv[1])) : undefined;
+  if (bridgeBinDir && sendFileBinding) {
+    env.PATH = [bridgeBinDir, process.env.PATH].filter(Boolean).join(delimiter);
+  }
+  if (sendFileBinding) {
+    env.LARK_SEND_FILE_SOCKET = sendFileBinding.socketPath;
+    env.LARK_SEND_FILE_TOKEN = sendFileBinding.token;
+  }
   return env;
 }
 

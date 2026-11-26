@@ -46,6 +46,8 @@ export interface AgentRunOptions {
    * are adapter-specific.
   */
   stopGraceMs?: number;
+  /** Short-lived IPC capability for the bridge-bound file sender. */
+  sendFileBinding?: { socketPath: string; token: string };
 }
 
 export interface AgentRun {

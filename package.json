@@ -17,7 +17,8 @@
   },
   "homepage": "https://github.com/zarazhangrui/feishu-claude-code-bridge#readme",
   "bin": {
-    "lark-channel-bridge": "./bin/lark-channel-bridge.mjs"
+    "lark-channel-bridge": "./bin/lark-channel-bridge.mjs",
+    "lark_send_file": "./bin/lark_send_file.mjs"
   },
   "exports": {
     ".": {
@@ -28,6 +29,7 @@
   "files": [
     "dist",
     "bin",
+    "skills",
     "README.md",
     "README.zh.md",
     "LICENSE"
